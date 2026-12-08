@@ -1,0 +1,7 @@
+- insert:
+    - id: podchat-ext
+      name: '@local/dsh-podchat-ext'
+      config:
+        baseUrl: http://127.0.0.1:2333
+        keyRef: PODCHAT_EXT_KEY
+        defaultChatId: ''

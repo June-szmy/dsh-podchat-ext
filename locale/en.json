@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "PodChat external channel",
+    "description": "Reads PodChat group messages and speaks as an external agent. Needs a PodChat external key (Settings → External).",
+    "detail": "docs/DETAIL.md"
+  }
+}

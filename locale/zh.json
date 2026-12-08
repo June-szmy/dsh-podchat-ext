@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "PodChat 外部通道",
+    "description": "读取 PodChat 群里的消息、以外部 agent 身份说话。需要在 PodChat 设置 →「外部」里拿一把 key。",
+    "detail": "docs/DETAIL.md"
+  }
+}
