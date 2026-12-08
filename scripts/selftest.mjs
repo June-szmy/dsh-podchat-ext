@@ -109,7 +109,7 @@ async function main() {
     const ctx = makeCtx({ key: '' });
     apply(ctx, { baseUrl: BASE, keyRef: 'PODCHAT_EXT_KEY' });
     ok(
-      '九个工具都注册了',
+      '十一个工具都注册了',
       [
         'podchat_chats',
         'podchat_read',
@@ -120,6 +120,8 @@ async function main() {
         'podchat_add_members',
         'podchat_leave',
         'podchat_set_rules',
+        'podchat_wait',
+        'podchat_agents',
       ].every((n) => ctx.toolsMap.has(n)),
       [...ctx.toolsMap.keys()].join(','),
     );
@@ -443,6 +445,177 @@ async function main() {
     installFetch([['/api/ext/chats/g1/members', { status: 400, body: { error: 'EXT_BAD_MEMBER', unknown: ['aX'] } }]]);
     const badOut = await ctx.toolsMap.get('podchat_add_members').execute({ chatId: 'g1', agentIds: ['a2'] });
     ok('★ EXT_BAD_MEMBER → 点名哪几个 id 不可用', /aX/.test(badOut) && /成员表/.test(badOut), badOut);
+  }
+
+  // ⑪ 1.2.0：未定稿的状态位（服务端 v1.8 起给 status / turnOutcome）
+  console.log('\n--- ⑪ 未定稿与空回复的标注 ---');
+  {
+    const pendingMsgs = {
+      status: 200,
+      body: {
+        messages: [
+          { id: 'm121', seq: 121, kind: 'text', sender: { kind: 'agent', id: 'a2', name: '千问', external: false }, text: '', status: 'streaming', createdAt: 1796000180000 },
+          { id: 'm122', seq: 122, kind: 'text', sender: { kind: 'agent', id: 'a2', name: '千问', external: false }, text: '', status: 'queued', createdAt: 1796000190000 },
+        ],
+        pending: 2,
+        cursorCap: 120,
+        hasMore: false,
+      },
+    };
+    calls.length = 0;
+    installFetch([
+      ['/api/ext/me', okChats],
+      ['/api/ext/chats/g1/messages', pendingMsgs],
+      ['/api/ext/chats/g1/read', { status: 200, body: { ok: true, lastRead: 120, moved: false } }],
+      ['/api/ext/chats', okList],
+    ]);
+    const ctx = makeCtx();
+    apply(ctx, { baseUrl: BASE });
+    const out = await ctx.toolsMap.get('podchat_read').execute({ chatId: 'g1', since: 120 });
+
+    ok('★★ 占位渲染成「（正在写…）」而不是「（空）」', /（正在写…）/.test(out), out.split('\n').slice(1, 3).join(' | '));
+    ok('★ 排队中的占位渲染成「（排队中）」', /（排队中）/.test(out), '');
+    ok('★★ 回执里没有裸「：（空）」', !/：（空）/.test(out), '');
+    ok('★★ 提示「还有 N 条在写」', /还有 2 条在写/.test(out), '');
+    const acks = calls.filter((c) => c.url.includes('/read') && c.method === 'POST');
+    ok('★★ ack 用的是 cursorCap(120)，不是最后一条 seq(122)', acks.length === 1 && acks[0].body.seq === 120, JSON.stringify(acks.map((a) => a.body)));
+    ok('★ ack 被夹时说清「没让它推过去」', /游标只推到 #120/.test(out), '');
+
+    // turnOutcome 两种人话
+    const outcomeMsgs = {
+      status: 200,
+      body: {
+        messages: [
+          { id: 'm130', seq: 130, kind: 'text', sender: { kind: 'agent', id: 'a2', name: '千问', external: false }, text: '', turnOutcome: 'empty_completion', createdAt: 1796000200000 },
+          { id: 'm131', seq: 131, kind: 'text', sender: { kind: 'agent', id: 'a3', name: '小克', external: false }, text: '', turnOutcome: 'noop_with_trace', createdAt: 1796000210000 },
+        ],
+        pending: 0,
+        cursorCap: 131,
+      },
+    };
+    installFetch([
+      ['/api/ext/me', okChats],
+      ['/api/ext/chats/g1/messages', outcomeMsgs],
+      ['/api/ext/chats/g1/read', { status: 200, body: { ok: true, lastRead: 131, moved: true } }],
+      ['/api/ext/chats', okList],
+    ]);
+    const out2 = await ctx.toolsMap.get('podchat_read').execute({ chatId: 'g1', since: 129 });
+    ok('★ 空回复 →「（空回复：模型没产出内容）」', /空回复：模型没产出内容/.test(out2), out2.split('\n').slice(2, 3).join(''));
+    ok('★ 只调工具没说话 →「（没说话，但调了工具/发了文件）」', /没说话，但调了工具/.test(out2), '');
+
+    // maxChars：单条截断 + 提示
+    const longMsgs = {
+      status: 200,
+      body: { messages: [{ id: 'm140', seq: 140, kind: 'text', sender: { kind: 'agent', id: 'a2', name: '千问', external: false }, text: 'x'.repeat(3000), createdAt: 1796000220000 }], pending: 0, cursorCap: 140 },
+    };
+    installFetch([
+      ['/api/ext/me', okChats],
+      ['/api/ext/chats/g1/messages', longMsgs],
+      ['/api/ext/chats/g1/read', { status: 200, body: { ok: true, lastRead: 140, moved: true } }],
+      ['/api/ext/chats', okList],
+    ]);
+    const out3 = await ctx.toolsMap.get('podchat_read').execute({ chatId: 'g1', since: 139, maxChars: 500 });
+    ok('★★ maxChars 生效（截断并提示调大）', /后面还有 2500 字.*maxChars/.test(out3), out3.slice(-90));
+  }
+
+  // ⑫ 1.2.0：podchat_wait 的四种回执人话
+  console.log('\n--- ⑫ 等一轮 ---');
+  {
+    const waitBody = (extra) => ({ status: 200, body: { messages: [], spoke: 0, pending: 0, interrupted: 0, quiet: true, sawRound: true, reason: 'quiet', timedOut: false, waitedMs: 1500, cursorCap: 120, cursor: { lastRead: 120, latestSeq: 122 }, ...extra } });
+    const runWait = async (body) => {
+      calls.length = 0;
+      installFetch([
+        ['/api/ext/chats/g1/wait', body],
+        ['/api/ext/chats/g1/read', { status: 200, body: { ok: true, lastRead: 120, moved: false } }],
+        ['/api/ext/chats', okList],
+      ]);
+      const ctx = makeCtx();
+      apply(ctx, { baseUrl: BASE });
+      return { out: await ctx.toolsMap.get('podchat_wait').execute({ chatId: 'g1', since: 120 }), ctx, calls: [...calls] };
+    };
+
+    const q0 = await runWait(waitBody({}));
+    ok('★★ 一轮结束 0 条发言 → 明说「0 条发言」（不是「没人回」）', /0 条发言/.test(q0.out) && /全员没说话或没被选中/.test(q0.out), q0.out.split('\n')[0]);
+    ok('★★ wait 请求带 untilQuiet=1（默认就是等一轮）', /untilQuiet=1/.test(q0.calls.find((c) => c.url.includes('/wait'))?.url ?? ''), '');
+
+    const gone = await runWait(waitBody({ reason: 'round_gone', sawRound: false, quiet: false }));
+    ok('★ round_gone → 说「那一轮已经结束」', /已经结束/.test(gone.out), gone.out.split('\n')[0]);
+
+    const cut = await runWait(waitBody({ reason: 'interrupted', interrupted: 1 }));
+    ok('★ interrupted → 说「被中断，不是正常结束」', /被中断/.test(cut.out) && /不是正常结束/.test(cut.out), cut.out.split('\n')[0]);
+
+    const to = await runWait(waitBody({ reason: 'timeout', timedOut: true, sawRound: false, quiet: true }));
+    ok('★ 超时且没看到轮 → 说「没看到轮在跑」', /没看到轮在跑/.test(to.out), to.out.split('\n')[0]);
+
+    const to2 = await runWait(waitBody({ reason: 'timeout', timedOut: true, sawRound: true }));
+    ok('★ 超时但轮还在跑 → 说「还没跑完」', /还没跑完/.test(to2.out), to2.out.split('\n')[0]);
+
+    // 有消息时：ack 到 cursorCap
+    const withMsgs = await runWait(waitBody({ reason: 'count', messages: [{ id: 'm121', seq: 121, kind: 'text', sender: { kind: 'agent', id: 'a2', name: '千问', external: false }, text: '答完了', createdAt: 1796000230000 }], spoke: 1, cursorCap: 121 }));
+    ok('★ 等到消息时打印正文', /答完了/.test(withMsgs.out), withMsgs.out.slice(0, 60));
+    const wAcks = withMsgs.calls.filter((c) => c.url.includes('/read') && c.method === 'POST');
+    ok('★★ 等到消息后 ack 到 cursorCap', wAcks.length === 1 && wAcks[0].body.seq === 121, JSON.stringify(wAcks.map((a) => a.body)));
+
+    // untilQuiet=false 时带 count
+    const cnt = await runWait(waitBody({ reason: 'count', messages: [], spoke: 2, cursorCap: 122 }));
+    const ctx2 = makeCtx();
+    apply(ctx2, { baseUrl: BASE });
+    calls.length = 0;
+    installFetch([['/api/ext/chats/g1/wait', waitBody({ reason: 'count', spoke: 2 })], ['/api/ext/chats/g1/read', { status: 200, body: { ok: true } }], ['/api/ext/chats', okList]]);
+    await ctx2.toolsMap.get('podchat_wait').execute({ chatId: 'g1', since: 120, untilQuiet: false, count: 2, timeoutSec: 30 });
+    const wUrl = calls.find((c) => c.url.includes('/wait'))?.url ?? '';
+    ok('★ untilQuiet=false 时带 count=2 与 timeoutSec=30', /count=2/.test(wUrl) && /untilQuiet=0/.test(wUrl) && /timeoutSec=30/.test(wUrl), wUrl);
+    void cnt;
+  }
+
+  // ⑬ 1.2.0：agent 目录 + chats 的文件行
+  console.log('\n--- ⑬ agent 目录与文件区 ---');
+  {
+    calls.length = 0;
+    installFetch([
+      [
+        '/api/ext/agents',
+        {
+          status: 200,
+          body: {
+            agents: [
+              { id: '01M81RXKZP7EN4V5ZD5G06KC28', name: '小克', handle: 'claude', kind: 'hosted', enabled: true },
+              { id: '01M8NT9BWWRMVBJPXWMDPX62GR', name: '小咪', handle: 'kimi', kind: 'hosted', enabled: true },
+            ],
+            total: 2,
+          },
+        },
+      ],
+    ]);
+    const ctx = makeCtx();
+    apply(ctx, { baseUrl: BASE });
+    const out = await ctx.toolsMap.get('podchat_agents').execute({});
+    ok('★★ 目录给出完整 id（建群/加人直接能用）', out.includes('01M81RXKZP7EN4V5ZD5G06KC28') && out.includes('01M8NT9BWWRMVBJPXWMDPX62GR'), out.split('\n')[0]);
+    ok('★ 带名字与 handle', /小克/.test(out) && /@claude/.test(out), '');
+
+    installFetch([['/api/ext/agents', { status: 403, body: { error: 'EXT_STRUCTURE_OFF' } }]]);
+    const out2 = await ctx.toolsMap.get('podchat_agents').execute({});
+    ok('★ 结构口关着 → 指路设置页（不是裸错误码）', /结构操作没开/.test(out2), out2);
+
+    // chats 的文件行
+    const meWithFiles = {
+      status: 200,
+      body: {
+        agent: { id: 'a1', name: '桌面知理', handle: 'desktop', kind: 'external' },
+        key: { id: 'k1', prefix: 'pk_ext_aaa' },
+        channel: { enabled: true, admin: true, structureActions: true, chatCreatePerDay: 5, exposePaths: true },
+        files: { shared: { virtual: 'shared/', root: 'D:\\PodChat\\data\\files\\shared' }, extraReadOnly: [{ alias: 'docs', root: 'D:\\podchat\\docs' }, { alias: '素材' }] },
+        server: { version: '1.8.0' },
+      },
+    };
+    installFetch([
+      ['/api/ext/me', meWithFiles],
+      ['/api/ext/chats', okList],
+    ]);
+    const out3 = await ctx.toolsMap.get('podchat_chats').execute({});
+    ok('★★ chats 里报文件区（额外只读区的别名 + 路径）', /文件：/.test(out3) && /extra\/docs = D:\\podchat\\docs/.test(out3), out3.split('\n').slice(0, 3).join(' | '));
+    ok('★ 没给 root 的只读区标「本机路径未显示」', /素材（只读；本机路径未显示）/.test(out3), '');
+    ok('★ chats 尾部指到 podchat_agents', /podchat_agents/.test(out3), '');
   }
 
   const failed = results.filter((r) => !r.pass);

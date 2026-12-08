@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-podchat-ext",
-  "version": "1.1.4",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "description": "Let a DSH agent read, speak in, and structure PodChat groups through the external-agent channel.",
